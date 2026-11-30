@@ -355,8 +355,8 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
             "课程名称": "漆艺文化体验课", "授课师傅": "林漆匠",
             "学时安排": "16学时", "招收人数": "12",
             "登记编号": "TRAI-0004", "负责人": "周主任",
-            "生效版本": "v1.0", "备注说明": "待确认，经费FUND-0004未核销",
-            "funding_id": None,
+            "生效版本": "v1.0", "备注说明": "待确认，关联拨款FUND-0004尚未核销",
+            "funding_id": 4,
         },
         {
             "id": 5, "status": "草稿", "pending": True, "abnormal": False,
@@ -581,11 +581,13 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
             "生效版本": "v1.0", "备注说明": "紫砂壶原料",
         },
         {
-            "id": 4, "status": "待确认", "pending": True, "abnormal": False,
+            "id": 4, "status": "占用中", "pending": False, "abnormal": False,
             "原料名称": "天然生漆", "产地来源": "福建福州闽侯",
             "采购数量": 50, "验收标准": "纯度≥95%, 无杂质",
             "登记编号": "MATE-0004", "负责人": "周主任",
-            "生效版本": "v1.0", "备注说明": "漆艺原料待验收",
+            "生效版本": "v1.0", "备注说明": "库房已验收、实物已装车但未出库，关联待撤拨款FUND-0004",
+            "voucher": "VOUCH-0004", "voucher_verified": True, "occupied": True,
+            "funding_id": 4, "training_id": 4,
         },
         {
             "id": 5, "status": "草稿", "pending": True, "abnormal": False,

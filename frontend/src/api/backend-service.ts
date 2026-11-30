@@ -38,12 +38,52 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  idempotencyKey?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({
+      action,
+      // 断线重发同一次动作时带回同一凭据，服务端只回查原受理结果。
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    }),
   })
   return await response.json()
+}
+
+export type PreviewResult = {
+  ok: boolean
+  message: string
+  preview_only: boolean
+  preview_receipt_id: number
+  eligibility: {
+    eligible: boolean
+    code: string
+    reason: string
+    funding: Record<string, string | number | boolean> | null
+  } | null
+}
+
+/** 开课预看：只读核验并留预看凭据，不触发状态流转，不能当成已经开课。 */
+export async function previewStart(
+  key: string,
+  id: number,
+  idempotencyKey?: string,
+): Promise<PreviewResult> {
+  const response = await request(`/api/${key}/${id}/preview`, {
+    method: 'POST',
+    body: JSON.stringify(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+  })
+  if (!response.ok) throw new Error('开课预看失败')
+  return await response.json()
+}
+
+/** 生成一次动作的幂等凭据，断线重发保持同一次受理。 */
+export function newIdempotencyKey(prefix = 'act'): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return `${prefix}-${crypto.randomUUID()}`
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
 export async function downloadEntries(

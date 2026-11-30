@@ -75,3 +75,26 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 开课资格判定与可靠联动
+
+培训课程的开课核验把“拨款存在性、状态、核销标志”收拢到 `app/eligibility.py`
+的同一份资格判定，两个入口与撤款联动共用：
+
+- `POST /api/training/{id}/preview` 开课预看：只读，不改课程状态，单独留预看
+  凭据（`preview_only=true`），不能当成已经开课。
+- `POST /api/training/{id}/actions` 开课登记：正式开课，固化带“当时拨款快照”
+  的开课回执。带 `idempotency_key` 时同一凭据重发只回查原受理结果；重新核销
+  后另发起一次新的开课（新凭据）才取得新的审批。
+- 撤回拨款走 `app/outbox_delivery.py` 的可靠联动：撤回与联动事件同事务落库，
+  提交后尽力即时停课；联动失败或回复丢失时事件保留为 `pending`，恢复后用
+  `POST /api/outbox/deliver-pending` 或 `POST /api/outbox/{id}/replay` 接着办完，
+  已完成事件重放只回原结果。
+- 撤款禁止开课：资格判定对“已撤回”拨款直接判不通过；已批准但未开课的班也由
+  同一份判定实际结束（停课）。
+- 备料凭据与转领在 `app/services/material.py`：库房验收生成可验真凭据，装车只
+  形成“占用中”占用（未出库）；撤款班不能凭原批准发料，库管可凭已装车凭据和
+  邻班独立有效拨款受理接货申请，受理成功才解开原占用并向邻班出库，原撤回重送
+  不会撤掉邻班的批准。
+- 回执查询：`GET /api/outbox/receipts`（全部动作/联动回执）、
+  `GET /api/outbox/pending`（待处理联动）。

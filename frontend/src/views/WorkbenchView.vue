@@ -4,6 +4,13 @@
       <div><h2>{{ meta.name }}</h2><p class="page-desc">{{ meta.desc }}</p></div>
       <div class="page-actions">
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">登记{{ meta.entity }}</button>
+        <button
+          v-if="meta.key === 'material'"
+          class="btn"
+          data-testid="open-claim"
+          type="button"
+          @click="openClaim"
+        >邻班接货申请</button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">导出{{ meta.name }}清单</button>
       </div>
     </header>
@@ -41,7 +48,21 @@
             <span v-else class="no-link-status">—</span>
           </td>
           <td class="row-actions">
-            <button v-for="action in meta.actions" :key="action" class="link" type="button" :data-testid="`action-${row.id}-${action}`" @click="runAction(action, row)">{{ action }}</button>
+            <button
+              v-if="meta.key === 'training'"
+              class="link"
+              type="button"
+              :data-testid="`preview-${row.id}`"
+              @click="previewCourse(row)"
+            >开课预看</button>
+            <button
+              v-for="action in availableActions(row)"
+              :key="action"
+              class="link"
+              type="button"
+              :data-testid="`action-${row.id}-${action}`"
+              @click="runAction(action, row)"
+            >{{ action }}</button>
           </td>
         </tr>
         <tr v-if="!rows.length"><td :colspan="meta.fields.length + (linkedStatusCol ? 3 : 2)" class="empty-state">暂无{{ meta.name }}数据，可先登记{{ meta.entity }}</td></tr>
@@ -64,6 +85,31 @@
         </div>
       </form>
     </div>
+    <div v-if="showClaim" class="modal-backdrop" data-testid="claim-modal">
+      <form class="modal" @submit.prevent="submitClaim">
+        <h3>邻班接货申请</h3>
+        <p class="page-desc">凭库房已装车凭据，把实物转给持有独立有效拨款的邻班；受理时才解开原占用并出库。</p>
+        <label class="create-field"><span>已装车备料ID</span>
+          <input v-model.number="claimValues.source_material_id" data-testid="claim-source" type="number" min="1" required />
+        </label>
+        <label class="create-field"><span>邻班独立拨款ID</span>
+          <input v-model.number="claimValues.target_funding_id" data-testid="claim-funding" type="number" min="1" required />
+        </label>
+        <label class="create-field"><span>原料名称</span>
+          <input v-model="claimValues.原料名称" data-testid="claim-name" required />
+        </label>
+        <label class="create-field"><span>产地来源</span>
+          <input v-model="claimValues.产地来源" data-testid="claim-origin" required />
+        </label>
+        <label class="create-field"><span>转领数量</span>
+          <input v-model.number="claimValues.采购数量" data-testid="claim-qty" type="number" min="1" required />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showClaim = false">取消</button>
+          <button class="btn primary" data-testid="submit-claim" type="submit" :disabled="creating">{{ creating ? '提交中…' : '提交接货申请' }}</button>
+        </div>
+      </form>
+    </div>
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -73,7 +119,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { createEntry, downloadEntries, listEntries, moduleMeta, runAction as applyAction } from '@/api/backend-service'
+import {
+  createEntry,
+  downloadEntries,
+  listEntries,
+  moduleMeta,
+  newIdempotencyKey,
+  previewStart,
+  runAction as applyAction,
+} from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
 const CROSS_REF_MAP: Record<string, { field: string; idField: string; targetModule: string }[]> = {
   workshop:[],lineage:[{field:'师承关系',idField:'workshop_id',targetModule:'workshop'}],technique:[],
@@ -102,8 +156,17 @@ const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
+const showClaim = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const claimValues = ref<Record<string, string | number>>({
+  record_kind: 'transfer_claim',
+  source_material_id: '',
+  target_funding_id: '',
+  原料名称: '',
+  产地来源: '',
+  采购数量: '',
+})
 const crossRefCache = ref<Record<string, { id: number; label: string }[]>>({})
 const linkedStatusCache = ref<Record<string, Record<number, string>>>({})
 const crossRefs = computed(() => CROSS_REF_MAP[props.moduleKey] ?? [])
@@ -118,7 +181,7 @@ function linkedStatusText(row: EntryRow): string | null {
   return null
 }
 function statusClass(status: string): string {
-  const m: Record<string,string> = {'已确认':'status-confirmed','已通过':'status-confirmed','待确认':'status-pending','已撤回':'status-withdrawn','草稿':'status-draft','不合格':'status-fail','未通过':'status-fail'}
+  const m: Record<string,string> = {'已确认':'status-confirmed','已通过':'status-confirmed','已出库':'status-confirmed','待确认':'status-pending','占用中':'status-occupied','已撤回':'status-withdrawn','草稿':'status-draft','不合格':'status-fail','未通过':'status-fail'}
   return m[status] ?? ''
 }
 async function fetchLinkedStatuses(moduleKey: string): Promise<Record<number, string>> {
@@ -137,8 +200,63 @@ const crossRefIdFieldValue = computed(() => { const r = crossRefs.value[0]; retu
 function resetFilters() { filters.value = {}; void reload() }
 async function exportRows() { errorMessage.value = ''; try { await downloadEntries(meta.key, filters.value) } catch (error) { errorMessage.value = error instanceof Error ? error.message : '导出失败' } }
 function openCreate() { createValues.value = Object.fromEntries(meta.fields.map((field) => [field, ''])); errorMessage.value = ''; showCreate.value = true }
+function openClaim() {
+  claimValues.value = {
+    record_kind: 'transfer_claim',
+    source_material_id: '', target_funding_id: '',
+    原料名称: '', 产地来源: '', 采购数量: '',
+  }
+  errorMessage.value = ''
+  showClaim.value = true
+}
+async function submitClaim() {
+  creating.value = true
+  errorMessage.value = ''
+  try {
+    const result = await createEntry(meta.key, claimValues.value as unknown as Record<string, string>)
+    if (!result.ok) throw new Error(result.message)
+    showClaim.value = false
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '接货申请提交失败'
+  } finally {
+    creating.value = false
+  }
+}
 async function submitCreate() { creating.value = true; errorMessage.value = ''; try { const result = await createEntry(meta.key, createValues.value); if (!result.ok) throw new Error(result.message); showCreate.value = false; await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '登记失败' } finally { creating.value = false } }
-async function runAction(action: string, row: EntryRow) { errorMessage.value = ''; try { const result = await applyAction(meta.key, Number(row.id), action); if (!result.ok) throw new Error(result.message); await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '操作失败' } }
+function availableActions(row: EntryRow): string[] {
+  // 邻班接货申请只允许“受理接货”，不暴露普通采购的状态动作。
+  if (props.moduleKey === 'material' && row.record_kind === 'transfer_claim') {
+    return ['受理接货']
+  }
+  return meta.actions
+}
+async function previewCourse(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    // 预看是只读凭据，单独留痕；每次预看生成独立凭据。
+    const result = await previewStart(meta.key, Number(row.id), newIdempotencyKey('preview'))
+    errorMessage.value = result.ok
+      ? `预看通过（凭据#${result.preview_receipt_id}）：${result.message}。预看不等于开课，正式开课请点「开课登记」。`
+      : `预看未通过（凭据#${result.preview_receipt_id}）：${result.message}`
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '开课预看失败'
+  }
+}
+async function runAction(action: string, row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    // 正式开课等关键动作带幂等凭据：断线重发只回查原受理结果，不重复审批。
+    const idempotencyKey = meta.key === 'training' && action === '开课登记'
+      ? newIdempotencyKey('start')
+      : undefined
+    const result = await applyAction(meta.key, Number(row.id), action, idempotencyKey)
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
 let requestNumber = 0
 async function reload() {
   const current = ++requestNumber; errorMessage.value = ''
@@ -159,6 +277,7 @@ onMounted(reload)
 .status-badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:.8rem;font-weight:500}
 .status-confirmed{background:#e6f7e6;color:#2e7d32}
 .status-pending{background:#fff3e0;color:#e65100}
+.status-occupied{background:#ede7f6;color:#5e35b1}
 .status-withdrawn{background:#fce4ec;color:#c62828}
 .status-draft{background:#e3f2fd;color:#1565c0}
 .status-fail{background:#ffebee;color:#b71c1c}

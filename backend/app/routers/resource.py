@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
+from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult, PreviewPayload
 from app.services import service_for
+from app.store import OUTBOX_DONE, OUTBOX_FAILED, store
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -94,5 +96,48 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    action = payload.action.strip()
+    key = (payload.idempotency_key or "").strip() or None
+
+    # 带幂等凭据的请求先“占坑”：断线重发同一次动作时直接回查原受理结果，
+    # 已受理开课不会被重新核销后的审批改写；失败重发则重新走资格判定。
+    reserved = None
+    if key:
+        reserved = store.reserve_outbox(
+            module, action, ref_id=entry_id, idempotency_key=key
+        )
+        if reserved["status"] == OUTBOX_DONE and reserved.get("result"):
+            original = reserved["result"]
+            return ActionResult(
+                ok=original.get("entry") is not None,
+                message=original.get("message", "该请求已受理，回查原结果"),
+                entry=original.get("entry"),
+            )
+
+    entry, message = service.run_action(entry_id, action, idempotency_key=key)
+
+    if reserved is not None:
+        if entry is not None:
+            store.mark_outbox(
+                reserved["id"],
+                status=OUTBOX_DONE,
+                result=json.dumps(
+                    {"entry": entry, "message": message}, ensure_ascii=False
+                ),
+            )
+        else:
+            # 业务被资格判定拦下：留下失败凭据但不进入待联动队列，
+            # 同一凭据重发仍可重新判定（撤回拨款后禁止开课即落在此处）。
+            store.mark_outbox(reserved["id"], status=OUTBOX_FAILED, error=message)
+
     return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+@router.post("/{module}/{entry_id}/preview")
+def preview_entry(module: str, entry_id: int, payload: PreviewPayload) -> dict[str, Any]:
+    """开课预看专用入口：只读核验并留预看凭据，不触发状态流转。"""
+    service = require_service(module)
+    if not hasattr(service, "preview_start"):
+        raise HTTPException(status_code=404, detail=f"模块 {module} 不支持预看")
+    key = (payload.idempotency_key or "").strip() or None
+    return service.preview_start(entry_id, idempotency_key=key)

@@ -29,3 +29,9 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 幂等凭据：同一次开课/动作断线重发时带上，服务端只回查原受理结果。
+    idempotency_key: str | None = None
+
+
+class PreviewPayload(BaseModel):
+    idempotency_key: str | None = None
